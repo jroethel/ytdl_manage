@@ -1,0 +1,14 @@
+services:
+  ytdl-sub:
+    image: ghcr.io/jmbannon/ytdl-sub:latest
+    container_name: ytdl-sub
+    restart: unless-stopped
+    environment:
+      - TZ=America/New_York
+      - PUID=1000
+      - PGID=1000
+      - CRON_SCHEDULE=0 */6 * * *
+      - CRON_RUN_ON_START=true
+    volumes:
+      - ./config:/config
+      - <NAS_PATH>/tv_shows:/tv_shows

@@ -1,0 +1,18 @@
+configuration:
+  working_directory: '.ytdl-sub-downloads'
+
+presets:
+
+  # Full channels, organized as a show-per-channel with seasons by upload date.
+  "Channel Subscription":
+    preset:
+      - "Plex TV Show by Date"
+    overrides:
+      tv_show_directory: "/tv_shows"
+
+  # Curated playlists, organized as one show with a season per playlist.
+  "Playlist Collection":
+    preset:
+      - "Plex TV Show Collection"
+    overrides:
+      tv_show_directory: "/tv_shows"

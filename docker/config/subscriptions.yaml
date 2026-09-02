@@ -1,0 +1,9 @@
+# Full channels: each entry becomes its own show, seasons by upload date.
+"Channel Subscription":
+  "AntsCanada": "https://www.youtube.com/@AntsCanada"
+
+# Curated playlists: each show below has one season per playlist (s01, s02, ...).
+"Playlist Collection":
+  "~AntsCanada Colony Series":
+    s01_name: "PLACEHOLDER Season Name"
+    s01_url: "https://www.youtube.com/playlist?list=PLACEHOLDER"

@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Learning Guide - AntsCanada / ytdl-sub / Plex</title>
+<style>
+:root {
+  --ink: #2b2b2b; --muted: #6b6b60; --accent: #4a6b57;
+  --bg: #faf9f5; --card: #ffffff; --line: #e4e1d7;
+}
+body {
+  font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+  color: var(--ink); background: var(--bg);
+  max-width: 860px; margin: 0 auto; padding: 2.5rem 1.5rem 5rem;
+  line-height: 1.6;
+}
+h1 { font-size: 1.7rem; margin-bottom: 0.2rem; }
+.subtitle { color: var(--muted); margin-top: 0; }
+h2 {
+  font-size: 1.15rem; color: var(--accent);
+  border-bottom: 1px solid var(--line); padding-bottom: 0.3rem; margin-top: 2.5rem;
+}
+section.card {
+  background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+  padding: 0.2rem 1.2rem 0.8rem; margin: 1rem 0;
+}
+dt { font-weight: 600; margin-top: 0.9rem; }
+dd { margin: 0.15rem 0 0 0; color: #444; }
+.why { color: var(--muted); font-size: 0.92rem; }
+code { background: #f0eee6; padding: 0.1em 0.35em; border-radius: 4px; font-size: 0.9em; }
+table { border-collapse: collapse; width: 100%; margin: 0.8rem 0; font-size: 0.95rem; }
+th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; }
+footer { margin-top: 3rem; color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--line); padding-top: 1rem; }
+pre { background: #f0eee6; padding: 0.7em 0.9em; border-radius: 6px; overflow-x: auto; font-size: 0.85rem; }
+pre code { background: none; padding: 0; }
+</style>
+</head>
+<body>
+
+<h1>Learning Guide</h1>
+<p class="subtitle">ytdl_manage / ytdl-sub + Plex archival - 2026-09-01</p>
+
+<h2>1. Project summary and scope</h2>
+<section class="card">
+<dl>
+<dt>What this project is</dt>
+<dd>Archive YouTube channels/playlists into Plex-ready TV-show libraries using <code>ytdl-sub</code>, running persistently on Jeremy's Synology NAS (<code>synnas.local</code>). First real subscription: the AntsCanada channel, whose 8 seasons (GAIA, Summer, Growth, Wetlands, Events, Grasslands, Bridges, Lagoon) already existed as a hand-curated manual download - the harder problem was retrofitting real metadata onto files ytdl-sub never touched, not a greenfield setup.</dd>
+<dt>Plex library structure chosen</dt>
+<dd>A new, dedicated Plex library called <code>YouTube Channels</code> (agent: <b>Plex NFO Series</b>), kept separate from the existing <code>aTV</code> TV Shows library, at path <code>/volume1/9_Media/aYOUTUBE</code> on the NAS.</dd>
+</dl>
+</section>
+
+<h2>2. Architectural principles that emerged</h2>
+<section class="card">
+<dl>
+<dt>Run the tool on the host that owns the storage and stays on, not the dev machine.</dt>
+<dd>ytdl-sub needs to run on a schedule against local disk, so it belongs on whatever machine is always-on and already holds the media - not a laptop, and not a machine that merely has network access to the storage.</dd>
+<dd class="why">Ruled out the Plex host Mac mini (macOS 10.15.7 Catalina, no Homebrew, no Docker support without a real fight) in favor of the Synology NAS itself, which already had the Docker package installed and enabled.</dd>
+
+<dt>Separate Plex libraries by agent needs, not just by content type.</dt>
+<dd>A YouTube-sourced show needs a fundamentally different metadata agent (local NFO) than broadcast TV (TheTVDB/Plex Series). Mixing them in one library forces a single agent choice that's wrong for one side.</dd>
+<dd class="why">User's own call: "I want to leave TV shows alone... that way I can have proper agent settings for the whole library that don't conflict."</dd>
+
+<dt>Compose custom presets from prebuilt ytdl-sub building blocks rather than writing plugin config from scratch.</dt>
+<dd>Final config layers two named presets - <code>"Channel Subscription"</code> (built on <code>Jellyfin TV Show by Date</code>) and <code>"Playlist Collection"</code> (built on <code>Jellyfin TV Show Collection</code>) - each with a small, explicit set of overrides (<code>file_convert: mp4</code>, <code>episode_title</code>, filename/season-name patterns) rather than a bespoke plugin tree.</dd>
+</dl>
+</section>
+
+<h2>3. Design-process learnings (including dead ends)</h2>
+<section class="card">
+<dt>The "Plex" preset variant never writes NFO files - it embeds metadata via ffmpeg container tags instead.</dt>
+<dd>Confirmed by reading <code>tv_show.yaml</code> in ytdl-sub's source: <code>_plex_tv_show</code> includes <code>_episode_video_tags</code> (ffmpeg <code>-metadata</code> tags) but not <code>_episode_nfo_tags</code>. <code>_jellyfin_tv_show</code> includes both video tags <i>and</i> <code>_episode_nfo_tags</code>. The fix: use the Jellyfin preset lineage for NFO generation, and separately bolt on <code>file_convert: convert_to: "mp4"</code> (the one thing the Plex variant adds that Jellyfin doesn't) so playback compatibility isn't lost.</dd>
+<dd class="why">This was the actual root cause of "I refreshed metadata and titles are still wrong" - not a Plex agent misconfiguration, a preset choice that structurally never produced the files the agent needed.</dd>
+
+<dt>ytdl-sub's download-archive is all-or-nothing per video ID - there is no "video already downloaded, metadata still missing" state.</dt>
+<dd>Seeding the archive with the 105 already-downloaded historical video IDs (to avoid re-downloading ~many GB of existing content) caused ytdl-sub to skip <i>all</i> processing for those entries, including NFO generation, on every subsequent run - "0 new, 0 modified, 109 total" with zero <code>.nfo</code> files written.</dd>
+<dd class="why">Verified directly: wiping the archive but keeping the files caused a full re-download; restoring the archive with intentionally-wrong <code>file_names</code> still caused a full skip. The skip decision is keyed purely on the video ID being a key in the archive JSON - <code>file_names</code> is just bookkeeping, not a per-file existence check.</dd>
+
+<dt><code>--update-with-info-json</code> is broken for multi-season "TV Show Collection" configs - do not use it for this shape of config.</dt>
+<dd>It requires a real, pre-existing <code>.info.json</code> file at the exact archived path (raises <code>"info.json file could not be found"</code> otherwise), and even when info.json files were placed correctly, it produced wrong output: both test episodes landed in a fabricated <code>Season 02 -</code> (empty name) folder both labeled episode 1, and wrote zero NFO files despite exit code 0. It also self-reports as experimental and warns "has the ability to destroy files."</dd>
+<dd class="why">Caught before this ever touched the real NAS by testing locally first with dummy placeholder video files, per the project's own validate-before-deploy discipline. Abandoned in favor of hand-generating NFO sidecar files directly.</dd>
+
+<dt>Season/episode filenames must byte-match the existing manually-curated files exactly, or ytdl-sub creates parallel duplicates instead of recognizing them.</dt>
+<dd>Default <code>episode_file_name</code> uses date-based numbering (<code>s08.e26080201</code>) and 6-digit padding for <code>playlist-index</code> ordering - neither matches the existing <code>S08E01</code> convention. Required explicit overrides: <code>tv_show_collection_episode_ordering: "playlist-index"</code>, a custom 2-digit <code>episode_number_padded</code>, a custom <code>season_directory_name</code> including the season's display name, and <code>file_title: "{title_sanitized}"</code> (not the Plex-specific <code>title_sanitized_plex</code>, which substitutes full-width digits like <code>７</code> for real ones and would break the filename match).</dd>
+<dd class="why">Verified by dry-running against a real playlist and diffing the computed output filenames character-for-character against the real files on the NAS before any real run.</dd>
+
+<dt>Plex's local-asset artwork naming convention had to be verified against Plex's own docs, not assumed from Jellyfin/Kodi conventions or from ytdl-sub's Jellyfin preset defaults.</dt>
+<dd>Show poster: <code>poster.jpg</code> in the show root. Fanart: <code>fanart.jpg</code> in the show root. Season poster: <code>SeasonXX.jpg</code> <i>inside</i> the season folder (capital "Season", zero-padded number) - this matches ytdl-sub's own <code>_plex_tv_show</code> preset values, not the Jellyfin preset's <code>seasonXX-poster.jpg</code>-in-root convention.</dd>
+<dd class="why">Confirmed via <a href="https://support.plex.tv/articles/200220717-local-media-assets-tv-shows/">Plex's Local Media Assets - TV Shows</a> support article rather than inferring from the Jellyfin-based preset already in use for NFOs.</dd>
+
+<dt>A YouTube thumbnail's auto-selected "thumbnail" field can silently be a WebP file with a <code>.jpg</code> extension.</dt>
+<dd>One of the 8 season poster source images (episode <code>ltDQ5AoghPI</code>, Season 07) came back as valid WebP data mislabeled <code>.jpg</code> when using the top-level <code>info["thumbnail"]</code> field. Fixed by explicitly filtering the full <code>thumbnails</code> list for entries whose URL actually ends in <code>.jpg</code> and picking the highest resolution among those.</dd>
+<dd class="why">Caught by running <code>file</code> on every downloaded image before deployment, not by trusting the file extension.</dd>
+</section>
+
+<h2>4. User preferences (carry into future sessions)</h2>
+<section class="card">
+<dl>
+<dt>Validate locally against real data before any change touches the NAS.</dt>
+<dd>Every config change in this session was dry-run (and where needed, real-run) in a local sandbox against real YouTube metadata, diffed against the real on-disk files, before being pushed to the NAS.</dd>
+
+<dt>Confirm before anything destructive or hard-to-reverse, and say so plainly when a tool warns you itself.</dt>
+<dd>When <code>--update-with-info-json</code> printed its own "can destroy files" warning, that was surfaced directly rather than proceeding quietly - and it was tested only against locally-created dummy files, never the real historical videos, until proven safe (and ultimately abandoned).</dd>
+
+<dt>Prefers a staged script file over a long copy-pasted one-liner for anything run over SSH.</dt>
+<dd>A long <code>docker run -v ... -v ...</code> one-liner broke on paste (line-wrap artifact). Fixed by writing it once as <code>/volume1/docker/ytdl-sub/run.sh</code> on the NAS and invoking that short path instead.</dd>
+
+<dt>No interactive password prompts for routine/scheduled operations.</dt>
+<dd>Explicitly asked to get around <code>sudo -S</code> password entry. Rejected path: editing <code>/etc/sudoers</code> by hand (no <code>visudo</code> on this DSM version, real risk of locking out sudo entirely with no easy recovery). Chosen path: DSM Task Scheduler running the job as <code>root</code> natively - no sudo, no password, works for both the schedule and on-demand manual runs from the DSM UI.</dd>
+
+<dt>Don't guess at tool/vendor behavior - read the source or test it.</dt>
+<dd>Every load-bearing claim in this session (archive skip logic, NFO generation per preset, Plex artwork naming, update-with-info-json's actual behavior) was confirmed by reading ytdl-sub's source in a local clone or by running a real test, not by trusting documentation prose or prior assumption alone.</dd>
+</dl>
+</section>
+
+<h2>5. Key decisions register</h2>
+<section class="card">
+<table>
+<tr><th>Decision</th><th>Alternatives considered</th><th>Why</th></tr>
+<tr>
+  <td>Run ytdl-sub via Docker on the Synology NAS (<code>synnas.local</code>)</td>
+  <td>Plex host Mac mini (Docker); dev laptop against a mounted SMB share</td>
+  <td>Mac mini is macOS 10.15.7 (2019, long EOL), no Homebrew, no viable Docker path. NAS already had Docker installed/enabled and is the always-on host holding the actual media.</td>
+</tr>
+<tr>
+  <td>New dedicated Plex library "YouTube Channels" instead of merging into existing "TV Shows"</td>
+  <td>Add AntsCanada into the existing <code>aTV</code> library</td>
+  <td>User wanted independent agent settings that wouldn't conflict with the main TV library's agent config.</td>
+</tr>
+<tr>
+  <td>Plex agent: <b>Plex NFO Series</b></td>
+  <td>Personal Media Shows (legacy)</td>
+  <td>Personal Media Shows barely uses NFO data; Plex NFO Series is the modern, purpose-built agent for local NFO metadata.</td>
+</tr>
+<tr>
+  <td>Preset: Jellyfin TV Show Collection/by Date + explicit <code>file_convert: mp4</code></td>
+  <td>Native "Plex TV Show Collection"/"Plex TV Show by Date" presets</td>
+  <td>Plex variant never writes NFO files (embeds ffmpeg container tags instead). Jellyfin variant writes NFO but doesn't force mp4 - combined the two properties explicitly.</td>
+</tr>
+<tr>
+  <td>Historical metadata backfill: hand-generate 110 NFO sidecar files from freshly fetched real metadata</td>
+  <td>(a) Seed the download-archive and let ytdl-sub reprocess; (b) <code>--update-with-info-json</code></td>
+  <td>(a) skips all metadata generation for archived entries, proven empirically. (b) is broken for multi-season collections (wrong season/episode, zero NFOs written) and self-described as experimental/destructive. Hand-written NFOs touch zero video files and were verified byte-identical to ytdl-sub's own reference output for a real test episode.</td>
+</tr>
+<tr>
+  <td>Episode ordering: <code>tv_show_collection_episode_ordering: "playlist-index"</code></td>
+  <td>Default upload-date-based ordering</td>
+  <td>Matches the existing hand-curated episode numbers exactly (playlist position = episode number) - verified against the real on-disk files before deploying.</td>
+</tr>
+<tr>
+  <td>Scheduling: DSM Task Scheduler running <code>run.sh</code> as <code>root</code></td>
+  <td>Passwordless <code>sudo</code> entry in <code>/etc/sudoers</code> for the docker binary</td>
+  <td>No <code>visudo</code> available on this DSM version; a bad hand-edit risks locking out sudo entirely. Task Scheduler-as-root needs no sudo at all, for both scheduled and on-demand manual runs.</td>
+</tr>
+</table>
+</section>
+
+<h2>6. Infrastructure and access setup</h2>
+<section class="card">
+<dl>
+<dt>SSH key auth failed silently when the private key has a passphrase and the client runs non-interactively.</dt>
+<dd>Verbose SSH logs showed the server accepting the offered public key (<code>Server accepts key</code>) but the session still failing with no visible prompt - the client couldn't produce a signature without the passphrase, and with <code>BatchMode=yes</code> it can't ask for one. Fixed with <code>ssh-add ~/.ssh/id_ed25519</code> once per session (loads the decrypted key into the running <code>ssh-agent</code>).</dd>
+
+<dt><code>scp</code> defaults to the SFTP protocol on modern OpenSSH clients, which this NAS's <code>sshd</code> doesn't have enabled.</dt>
+<dd>Symptom: <code>subsystem request failed on channel 0</code>. Fixed by forcing the legacy protocol with <code>scp -O</code>.</dd>
+<dd class="why"><code>scp -O</code> itself becomes unreliable with spaces in the remote path (<code>ambiguous target</code>, even with correct shell quoting). The reliable fallback used throughout this session: <code>ssh host "cat > 'remote path'" &lt; localfile</code>.</dd>
+
+<dt><code>sudo</code> over a non-interactive SSH command needs a real passphrase-unlocked login, and macOS <code>tar</code> embeds AppleDouble sidecar files when archiving for transfer to a non-macOS host.</dt>
+<dd>A <code>tar czf</code> bundle created on macOS and extracted on the Synology produced a <code>._filename</code> junk sidecar next to every real file (110 real + 110 junk = 220 <code>.nfo</code> files found on first check). Cleaned up with <code>find ... -name "._*" -delete</code>. For small file counts, individual <code>cat >|</code> transfers avoid the problem entirely.</dd>
+</dl>
+</section>
+
+<h2>7. Operational learnings</h2>
+<section class="card">
+<dl>
+<dt>Always verify a claim about tool behavior by re-deriving it, not by reading documentation prose alone.</dt>
+<dd>The download-archive skip logic, the Plex-vs-Jellyfin NFO behavior, and the exact Plex artwork-naming convention were each confirmed via direct source-reading or a real local test - and each one turned out to differ from the first reasonable-sounding assumption.</dd>
+
+<dt>Diff generated output against real ground truth before it goes anywhere near production.</dt>
+<dd>Filenames were diffed byte-for-byte against the real NAS listing; NFO XML was diffed against ytdl-sub's own real-generated reference file; the count of NFOs written was cross-checked 1:1 against the count of real <code>.mp4</code> files, per season, before any file was pushed to the NAS.</dd>
+
+<dt>Use <code>file</code>, not the extension, to confirm what a downloaded asset actually is.</dt>
+<dd>This is what caught the WebP-mislabeled-as-.jpg season poster before it was deployed.</dd>
+</dl>
+</section>
+
+<h2>8. Command reference - everything runnable on the NAS</h2>
+<section class="card">
+
+<dt>One-time SSH access setup (already done for <code>admin-synnas@synnas.local</code>)</dt>
+<dd>Copy this laptop's public key to a new host, then load the key's passphrase into the running <code>ssh-agent</code> so non-interactive commands stop failing silently:</dd>
+<pre><code>ssh-copy-id -i ~/.ssh/id_ed25519.pub admin-synnas@synnas.local
+ssh-add ~/.ssh/id_ed25519</code></pre>
+
+<dt>Basic connect and sanity check</dt>
+<pre><code>ssh admin-synnas@synnas.local 'echo connected; /usr/local/bin/docker --version'</code></pre>
+
+<dt>Copying a single file to the NAS (reliable even with spaces in the path)</dt>
+<dd><code>scp -O</code> is required (this NAS's sshd doesn't support the SFTP subsystem modern <code>scp</code> defaults to), but it still breaks on spaces - the <code>cat</code> pattern below is what actually works every time:</dd>
+<pre><code>scp -O /local/file.yaml admin-synnas@synnas.local:/volume1/docker/ytdl-sub/config/file.yaml
+
+# for paths with spaces, use this instead:
+ssh admin-synnas@synnas.local "cat > '/volume1/9_Media/aYOUTUBE/Ants Canada/poster.jpg'" < /local/poster.jpg</code></pre>
+
+<dt>Editing the live subscriptions (add a channel or a playlist-season show)</dt>
+<pre><code>ssh admin-synnas@synnas.local
+vi /volume1/docker/ytdl-sub/config/subscriptions.yaml
+# or from this laptop, non-interactively:
+ssh admin-synnas@synnas.local 'cat /volume1/docker/ytdl-sub/config/subscriptions.yaml'</code></pre>
+
+<dt>Running a sync manually (same command the scheduled task runs)</dt>
+<pre><code>ssh admin-synnas@synnas.local 'sudo /volume1/docker/ytdl-sub/run.sh'</code></pre>
+<dd class="why">Requires a password each time over plain SSH, because <code>admin-synnas</code> has no passwordless sudo. Prefer triggering the same script via DSM Task Scheduler's manual "Run" button instead - see section 6/7 above for why sudoers wasn't touched.</dd>
+
+<dt>Contents of <code>/volume1/docker/ytdl-sub/run.sh</code> (staged once, referenced by both manual runs and the Task Scheduler job)</dt>
+<pre><code>#!/bin/sh
+/usr/local/bin/docker run --rm \
+  -v /volume1/docker/ytdl-sub/config:/config \
+  -v /volume1/9_Media/aYOUTUBE:/tv_shows \
+  ghcr.io/jmbannon/ytdl-sub:latest \
+  ytdl-sub sub</code></pre>
+
+<dt>Dry-run a sync (preview only, no writes) - do this locally before ever running for real on the NAS</dt>
+<pre><code>ssh admin-synnas@synnas.local 'sudo /usr/local/bin/docker run --rm \
+  -v /volume1/docker/ytdl-sub/config:/config \
+  -v /volume1/9_Media/aYOUTUBE:/tv_shows \
+  ghcr.io/jmbannon/ytdl-sub:latest \
+  ytdl-sub sub --dry-run'</code></pre>
+
+<dt>Checking what's actually on disk (verification, not assumption)</dt>
+<pre><code># confirm real files before trusting any filename computation
+ssh admin-synnas@synnas.local 'find "/volume1/9_Media/aYOUTUBE/Ants Canada" -name "*.mp4" | sort'
+
+# confirm NFOs exist after a sync or a metadata backfill
+ssh admin-synnas@synnas.local 'find "/volume1/9_Media/aYOUTUBE/Ants Canada" -iname "*.nfo" | wc -l'
+
+# read the show-level NFO directly
+ssh admin-synnas@synnas.local 'cat "/volume1/9_Media/aYOUTUBE/Ants Canada/tvshow.nfo"'</code></pre>
+
+<dt>DSM Task Scheduler setup (GUI, not a shell command - recorded here since it replaces the sudo/cron path)</dt>
+<dd>Control Panel &rarr; Task Scheduler &rarr; Create &rarr; Scheduled Task &rarr; User-defined script. General tab: User = <code>root</code>. Task Settings tab, Run command:</dd>
+<pre><code>/volume1/docker/ytdl-sub/run.sh</code></pre>
+<dd>Trigger any time without waiting for the schedule via right-click the task &rarr; <b>Run</b> in the DSM UI.</dd>
+
+</section>
+
+<footer>
+Generated from the 2026-09-01 ytdl-sub/Plex setup session (Claude Sonnet 5 + Jeremy). Companion files live in <code>~/create/ytdl_manage/docker/</code> (local config mirror), <code>~/create/ytdl_manage/scripts/</code> (management CLI + its own README), and on the NAS at <code>/volume1/docker/ytdl-sub/config/</code> and <code>/volume1/9_Media/aYOUTUBE/</code>.
+</footer>
+
+</body>
+</html>
