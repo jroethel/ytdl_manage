@@ -5,18 +5,16 @@ import datetime
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import yaml
 
 HOST = "admin-synnas@synnas.local"
 SUBS_PATH = "/volume1/docker/ytdl-sub/config/subscriptions.yaml"
-DOCKER_CMD = (
-    "/usr/local/bin/docker run --rm "
-    "-v /volume1/docker/ytdl-sub/config:/config "
-    "-v /volume1/9_Media/aYOUTUBE:/tv_shows "
-    "ghcr.io/jmbannon/ytdl-sub:latest ytdl-sub sub"
-)
+# Written by sync, read by refresh.sh on the NAS
+RUN_NOW = "/volume1/docker/ytdl-sub/config/run-now"
+SYNC_LOG = "/volume1/docker/ytdl-sub/config/sync.log"
 
 
 def ssh_capture(remote_cmd: str) -> str:
@@ -103,6 +101,22 @@ def cmd_add_season(args) -> None:
     remind_sync()
 
 
+def cmd_allow_low_res(args) -> None:
+    subs = fetch_subs()
+    section = subs.get("Channel Subscription", {})
+    old_key = args.name if args.name in section else f"~{args.name}"
+    if old_key not in section:
+        print(f"'{args.name}' not found under Channel Subscription.", file=sys.stderr)
+        sys.exit(1)
+    val = section.pop(old_key)
+    url = val["url"] if isinstance(val, dict) else val
+    # the "~" prefix makes the keys below override variables, which is where this setting lives
+    section[f"~{args.name}"] = {"url": url, "enable_resolution_assert": False}
+    push_subs(subs)
+    print(f"'{args.name}' will now accept low-resolution videos.")
+    remind_sync()
+
+
 def cmd_list(_args) -> None:
     subs = fetch_subs()
     for preset, entries in subs.items():
@@ -122,8 +136,39 @@ def cmd_list(_args) -> None:
 
 
 def cmd_sync(args) -> None:
-    flag = " --dry-run" if args.dry_run else ""
-    subprocess.run(["ssh", "-t", HOST, f"sudo {DOCKER_CMD}{flag}"])
+    """Ask the NAS to sync now, no password needed.
+
+    refresh.sh on the NAS does the work. DSM Task Scheduler runs it as root once a minute.
+    """
+    mode = "--dry-run" if args.dry_run else ""
+    ssh_capture(f"rm -f '{SYNC_LOG}'; printf '%s' '{mode}' > '{RUN_NOW}'")
+    print("Sync requested, waiting for the NAS (it checks once a minute)...", flush=True)
+    sys.exit(wait_for_sync())
+
+
+def wait_for_sync() -> int:
+    """Wait for the requested sync to finish, print its log, and return its exit code."""
+    waited = 0
+    while True:
+        time.sleep(30)
+        waited += 30
+        # refresh.sh removes the request when it starts and writes the log when it ends.
+        # It checks for a request every 30 minutes, so allow 35 before calling it missing.
+        state = ssh_capture(f"[ -f '{SYNC_LOG}' ] && echo done; [ -f '{RUN_NOW}' ] && echo pending; true").split()
+        # shortcut: a request made while a sync is already running reports that earlier run
+        if "done" in state:
+            break
+        if "pending" in state and waited >= 35 * 60:
+            message = "No pickup after 35 minutes: the DSM task running refresh.sh is missing or disabled."
+            print(message, file=sys.stderr)
+            return 1
+        if waited >= 10800:
+            message = "Still running after 3 hours. The log will be in sync.log on the NAS when it ends."
+            print(message, file=sys.stderr)
+            return 1
+    log = ssh_capture(f"cat '{SYNC_LOG}'")
+    print(log, end="")
+    return 0 if log.rstrip().endswith("exit=0") else 1
 
 
 def main() -> None:
@@ -149,10 +194,14 @@ def main() -> None:
     p.add_argument("--force", action="store_true", help="Overwrite an existing season number")
     p.set_defaults(func=cmd_add_season)
 
+    p = sub.add_parser("allow-low-res", help="Stop the low-resolution (throttle) check from aborting a channel")
+    p.add_argument("name")
+    p.set_defaults(func=cmd_allow_low_res)
+
     p = sub.add_parser("list", help="Show current subscriptions")
     p.set_defaults(func=cmd_list)
 
-    p = sub.add_parser("sync", help="Trigger a sync run now (prompts for the NAS sudo password)")
+    p = sub.add_parser("sync", help="Sync now, no password (needs the DSM task that runs refresh.sh)")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_sync)
 

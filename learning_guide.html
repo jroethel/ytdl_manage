@@ -219,7 +219,8 @@ ssh admin-synnas@synnas.local 'cat /volume1/docker/ytdl-sub/config/subscriptions
   -v /volume1/docker/ytdl-sub/config:/config \
   -v /volume1/9_Media/aYOUTUBE:/tv_shows \
   ghcr.io/jmbannon/ytdl-sub:latest \
-  ytdl-sub sub</code></pre>
+  ytdl-sub sub "$@"</code></pre>
+<dd>Since 2026-12-07 it passes arguments through, so <code>run.sh --dry-run</code> previews without writing.</dd>
 
 <dt>Dry-run a sync (preview only, no writes) - do this locally before ever running for real on the NAS</dt>
 <pre><code>ssh admin-synnas@synnas.local 'sudo /usr/local/bin/docker run --rm \
@@ -242,6 +243,26 @@ ssh admin-synnas@synnas.local 'cat "/volume1/9_Media/aYOUTUBE/Ants Canada/tvshow
 <dd>Control Panel &rarr; Task Scheduler &rarr; Create &rarr; Scheduled Task &rarr; User-defined script. General tab: User = <code>root</code>. Task Settings tab, Run command:</dd>
 <pre><code>/volume1/docker/ytdl-sub/run.sh</code></pre>
 <dd>Trigger any time without waiting for the schedule via right-click the task &rarr; <b>Run</b> in the DSM UI.</dd>
+
+</section>
+
+<h2>9. Addendum 2026-12-07 - refresh path, video format, Mary Sue</h2>
+<section class="card">
+
+<dt>The recorded scheduled sync was not on the NAS</dt>
+<dd>Sections 5 and 8 record a DSM Task Scheduler job that runs <code>run.sh</code> as root. On 2026-12-07 the NAS task list (<code>/usr/syno/etc/scheduled_tasks</code>) held six tasks and none of them ran ytdl-sub. The last sync that downloaded anything ran on 2026-10-07.</dd>
+<dd class="why">That is why nothing had refreshed for two months. <code>refresh.sh</code> now covers both needs: it syncs when <code>ytdl_manage.py sync</code> leaves a request file, and once a day at the 02:00 check. Jeremy chose that on the same day, a check every 30 minutes for requests plus one nightly run, in place of the six-hour cadence first built. A DSM task has to run it as root, and that one-time step belongs to the user. The steps are in the scripts README, section "How sync runs".</dd>
+
+<dt>Video format for "1080p" is H.264 + AAC, capped at 1080p</dt>
+<dd>The prebuilt <code>Max 1080p</code> preset only caps height. On its own yt-dlp chose AV1 or VP9, and an AV1 file remuxed to mp4 did not play. Fixed on 2026-09-13 with a <code>ytdl_options.format</code> override on all three presets in <code>config.yaml</code>.</dd>
+<dd>On 2026-12-07 the rule gained a first alternative for vertical videos. <code>height&lt;=1080</code> treated a 720x1280 vertical video as larger than 1080p and dropped it to 480x854. The fix was checked with yt-dlp 2026.08.19, the version the image pins, on vertical and landscape videos: only the vertical one changed.</dd>
+
+<dt>Mary Sue: one playlist plus one extra, numbered by upload date</dt>
+<dd>The playlist is not in watch order (it opens with episode 3), so <code>playlist-index</code> numbering would list the episodes wrong. The show uses <code>upload-year-month-day</code> ordering, with season 1 named Episodes and season 0 named Extras. The three short extras inside the playlist stay in Episodes, because one playlist is one folder in ytdl-sub, and filtering by title would risk silently skipping a future episode.</dd>
+<dd class="why">Validated the way section 4 asks: a throwaway venv with ytdl-sub 2026.8.26.post1, the newest release when the NAS was first set up, dry-run against real YouTube metadata, with the output paths read from the transaction log. The first real run later that day produced the same nine files, and the NAS's own ffmpeg confirmed H.264 video with AAC audio in the files sampled.</dd>
+
+<dt>Access had to be redone on the new laptop</dt>
+<dd>The laptop's SSH key was regenerated on 2026-11-21 and the NAS had never seen it. <code>ssh-copy-id</code> fixed that. No Python on the laptop had PyYAML, so <code>ytdl_manage.py</code> could not import, and its default Python has no SSL module for pip. <code>uv pip install --python "$(pyenv which python3)" pyyaml</code> fixed that.</dd>
 
 </section>
 
